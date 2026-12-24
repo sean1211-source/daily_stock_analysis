@@ -154,7 +154,13 @@ class EmailSender:
             是否发送成功
         """
         if not self._is_email_configured():
-            logger.warning("Email configuration incomplete, skipping notification")
+            logger.warning(
+                "Email configuration incomplete, skipping notification "
+                "(sender_set=%s, password_set=%s, receivers=%d)",
+                bool(self._email_config.get('sender')),
+                bool(self._email_config.get('password')),
+                len(self._email_config.get('receivers') or []),
+            )
             return False
         
         sender = self._email_config['sender']
@@ -221,7 +227,7 @@ class EmailSender:
             server.login(sender, password)
             server.send_message(msg)
             
-            logger.info(f"Email sent successfully to recipients: {receivers}")
+            logger.info(f"Email sent successfully to recipients: {receivers}, subject: {subject}")
             return True
             
         except smtplib.SMTPAuthenticationError:
