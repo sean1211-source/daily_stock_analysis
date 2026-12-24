@@ -164,7 +164,7 @@ class EmailSender:
             return False
         
         sender = self._email_config['sender']
-        password = self._email_config['password']
+        password = self._email_config['password'].replace(' ', '')
         receivers = receivers or self._email_config['receivers']
         server: Optional[smtplib.SMTP] = None
         
@@ -249,7 +249,7 @@ class EmailSender:
         if not self._is_email_configured():
             return False
         sender = self._email_config['sender']
-        password = self._email_config['password']
+        password = self._email_config['password'].replace(' ', '')
         receivers = receivers or self._email_config['receivers']
         server: Optional[smtplib.SMTP] = None
         try:
