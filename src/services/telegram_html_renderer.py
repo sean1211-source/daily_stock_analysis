@@ -629,4 +629,8 @@ def render_telegram_html_chunks(
     if current:
         chunks.append(divider.join(current))
 
+    if lang == "zh":
+        from src.report_language import to_traditional_tw
+
+        chunks = [to_traditional_tw(chunk) for chunk in chunks]
     return chunks
