@@ -54,7 +54,7 @@ Requirements:
                 return prompt + "\nAlways answer in English.\n"
             if report_language == "ko":
                 return prompt + "\n항상 한국어로 답변하세요.\n"
-            return prompt + "\n默认使用中文回答。\n"
+            return prompt + "\n預設使用繁體中文（台灣金融用語）回答，禁止簡體字。\n"
 
         skills = ""
         if self.skill_instructions:
@@ -159,7 +159,7 @@ should sum to 100; all-zero means no effective signal and must not be faked.
 ## 输出语言
 - 所有 JSON 键名保持不变。
 - `decision_type` 必须保持为 `buy|hold|sell`。
-- 所有面向用户的人类可读文本值必须使用中文。
+- 所有面向使用者的人類可讀文本值必須使用繁體中文（台灣金融用語），禁止簡體字。
 """
 
     def build_user_message(self, ctx: AgentContext) -> str:

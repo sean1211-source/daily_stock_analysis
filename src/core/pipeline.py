@@ -46,6 +46,7 @@ from src.analyzer import (
 from src.notification import NotificationService, NotificationChannel
 from src.schemas.decision_action import normalize_decision_action
 from src.report_language import (
+    to_traditional_tw,
     get_placeholder_text,
     get_unknown_text,
     infer_decision_type_from_advice,
@@ -6133,6 +6134,8 @@ class StockAnalysisPipeline:
         report: Optional[str] = None
         try:
             report = self._generate_aggregate_report(results, report_type)
+            if getattr(self.config, "report_language", "zh") in (None, "", "zh"):
+                report = to_traditional_tw(report)
         except Exception as e:
             self._last_local_report_error = str(e)
             logger.error("Failed to generate local report content: %s", e)

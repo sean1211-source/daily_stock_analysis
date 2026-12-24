@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 ===================================
-股票智能分析系统 - 大盘复盘模块（支持 A 股 / 港股 / 美股 / 日本 / 韩国 / 台股）
+股票智能分析系统 - 大盤復盤模块（支持 A 股 / 港股 / 美股 / 日本 / 韩国 / 台股）
 ===================================
 
 职责：
 1. 根据 MARKET_REVIEW_REGION 配置选择市场区域（cn / hk / us / jp / kr / tw / both）
-2. 执行大盘复盘分析并生成复盘报告
+2. 执行大盤復盤分析并生成复盘报告
 3. 保存和发送复盘报告
 """
 
@@ -51,7 +51,7 @@ _MARKET_REVIEW_MARKETS = (
     ('hk', 'hk_title', '港股'),
     ('us', 'us_title', '美股'),
     ('jp', 'jp_title', '日股'),
-    ('kr', 'kr_title', '韩股'),
+    ('kr', 'kr_title', '韓股'),
     ('tw', 'tw_title', '台股'),
     ('au', 'au_title', '澳股'),
 )
@@ -379,16 +379,16 @@ def _get_market_review_text(language: str) -> dict[str, str]:
             "separator": "> 다음 시장 시황 리뷰",
         }
     return {
-        "root_title": "# 🎯 大盘复盘",
-        "push_title": "🎯 大盘复盘",
-        "cn_title": "# A股大盘复盘",
-        "us_title": "# 美股大盘复盘",
-        "hk_title": "# 港股大盘复盘",
-        "jp_title": "# 日股大盘复盘",
-        "kr_title": "# 韩股大盘复盘",
-        "tw_title": "# 台股大盘复盘",
-        "au_title": "# 澳股 ASX 大盘复盘",
-        "separator": "> 以下为下一市场大盘复盘",
+        "root_title": "# 🎯 大盤復盤",
+        "push_title": "🎯 大盤復盤",
+        "cn_title": "# A股大盤復盤",
+        "us_title": "# 美股大盤復盤",
+        "hk_title": "# 港股大盤復盤",
+        "jp_title": "# 日股大盤復盤",
+        "kr_title": "# 韓股大盤復盤",
+        "tw_title": "# 台股大盤復盤",
+        "au_title": "# 澳股 ASX 大盤復盤",
+        "separator": "> 以下为下一市場大盤復盤",
     }
 
 
@@ -425,9 +425,9 @@ def _get_market_review_progress_text(language: str, stage: str) -> str:
         }
     else:
         messages = {
-            "prepare": "正在准备大盘复盘数据...",
-            "save": "正在保存大盘复盘报告与历史记录...",
-            "notify": "正在发送大盘复盘推送通知...",
+            "prepare": "正在准备大盤復盤数据...",
+            "save": "正在保存大盤復盤报告与历史记录...",
+            "notify": "正在发送大盤復盤推送通知...",
         }
     return messages.get(stage, "")
 
@@ -464,7 +464,7 @@ def run_market_review(
     progress_callback: Optional[Callable[[int, str], None]] = None,
 ) -> Optional[str] | Optional[MarketReviewRunResult]:
     """
-    执行大盘复盘分析
+    执行大盤復盤分析
 
     Args:
         notifier: 通知服务
@@ -476,7 +476,7 @@ def run_market_review(
         override_region: 覆盖 config 的 market_review_region（Issue #373 交易日过滤后有效子集）
         query_id: 历史记录关联 ID；API 后台任务会传入 task_id，CLI/Bot 为空时自动生成
         save_report_file: 是否保存 Markdown 文件；上下文生成路径可关闭以避免多区域临时复盘互相覆盖
-        persist_history: 是否写入 analysis_history；预热路径可关闭以避免覆盖用户可见的同日大盘复盘记录
+        persist_history: 是否写入 analysis_history；预热路径可关闭以避免覆盖用户可见的同日大盤復盤记录
         trigger_source: 触发来源，用于日志排障（cli/schedule/api/bot/service 等）
 
     Returns:
@@ -1285,9 +1285,9 @@ def _persist_market_review_history(
             operation_advice = "리뷰 보기"
             trend_prediction = "시황 리뷰"
         else:
-            stock_name = "大盘复盘"
+            stock_name = "大盤復盤"
             operation_advice = "查看复盘"
-            trend_prediction = "大盘复盘"
+            trend_prediction = "大盤復盤"
 
         result = AnalysisResult(
             code=MARKET_REVIEW_HISTORY_CODE,
@@ -1394,7 +1394,7 @@ def _build_market_review_context_overview(
     label = (
         "Market review" if report_language == "en"
         else "시황 리뷰" if report_language == "ko"
-        else "大盘复盘"
+        else "大盤復盤"
     )
     return {
         "pack_version": "market_review/1.0",
@@ -1436,4 +1436,4 @@ def _summarize_market_review(review_report: str, report_language: str) -> str:
         return "Market review report generated."
     if report_language == "ko":
         return "시황 리뷰 리포트가 생성되었습니다."
-    return "大盘复盘报告已生成。"
+    return "大盤復盤报告已生成。"

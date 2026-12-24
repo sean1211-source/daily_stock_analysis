@@ -53,6 +53,7 @@ from src.report_language import (
     localize_strategy_synthesis_summary,
     localize_trend_prediction,
     normalize_report_language,
+    to_traditional_tw,
     normalize_strategy_synthesis_payload,
     strategy_invalid_opinion_count,
 )
@@ -3100,6 +3101,8 @@ class NotificationService(
         Returns:
             Structured dispatch diagnostics.
         """
+        if self._get_report_language() == "zh":
+            content = to_traditional_tw(content)
         if viewmodel is not None and self._supports_viewmodel_kwarg(self.send_to_context):
             context_success = self.send_to_context(content, viewmodel=viewmodel)
         else:
@@ -3344,6 +3347,8 @@ class NotificationService(
         """
         from pathlib import Path
 
+        if self._get_report_language() == "zh":
+            content = to_traditional_tw(content)
         if filename is None:
             date_str = datetime.now().strftime('%Y%m%d')
             filename = f"report_{date_str}.md"

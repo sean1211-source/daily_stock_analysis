@@ -210,7 +210,7 @@ class BaseAgent(ABC):
             "\n## 输出语言\n"
             "- 所有 JSON 键名保持不变。\n"
             f"{enum_zh}"
-            "- 所有人类可读文本值（如 reasoning、alerts、descriptions、summary）必须使用中文。\n"
+            "- 所有人类可读文本值（如 reasoning、alerts、descriptions、summary）必須使用繁體中文（台灣金融用語），禁止簡體字。\n"
         )
 
     # -----------------------------------------------------------------
