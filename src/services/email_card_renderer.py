@@ -19,7 +19,7 @@ from src.formatters import email_dark_mode_css, extract_market_review_summary_li
 
 logger = logging.getLogger(__name__)
 
-_HTML_LANG = {"zh": "zh-CN", "en": "en", "ko": "ko"}
+_HTML_LANG = {"zh": "zh-TW", "en": "en", "ko": "ko"}
 
 _UI_TEXT: Dict[str, Dict[str, str]] = {
     "zh": {
@@ -394,7 +394,12 @@ def render_email_card_html(viewmodel: Any, *, webview: bool = False) -> Optional
             lstrip_blocks=True,
         )
         template = env.get_template("email_report.html.j2")
-        return template.render(**context)
+        rendered = template.render(**context)
+        if lang == "zh":
+            from src.report_language import to_traditional_tw
+
+            rendered = to_traditional_tw(rendered)
+        return rendered
     except Exception as exc:
         logger.warning("Email card HTML render failed: %s", exc)
         return None
