@@ -137,14 +137,17 @@ class TelegramSender:
                             time.sleep(0.5)
                     report_date = str(getattr(viewmodel, "report_date", "") or "")
                     if sent_message_ids and report_date:
-                        # Only a fully sent new batch replaces the previous
-                        # one; a partial batch is tracked for later cleanup.
+                        # Only a fully sent stock dashboard replaces the
+                        # previous batch. The market-review send that follows
+                        # it in the same run is tracked without cleanup, or
+                        # it would delete the dashboard it belongs with.
                         register_telegram_messages(
                             bot_token=bot_token,
                             report_date=report_date,
                             chat_id=str(chat_id),
                             message_ids=sent_message_ids,
-                            cleanup_previous=all_ok,
+                            cleanup_previous=all_ok
+                            and bool(getattr(viewmodel, "stocks", None)),
                         )
                     return all_ok
 

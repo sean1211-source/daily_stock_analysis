@@ -3076,6 +3076,36 @@ class TestTelegramSender(unittest.TestCase):
         )
         self.assertNotIn("reply_markup", mock_post.call_args.kwargs["json"])
 
+    @mock.patch("src.notification_sender.telegram_sender.register_telegram_messages")
+    @mock.patch(
+        "src.notification_sender.telegram_sender.render_telegram_html_chunks",
+        return_value=["<b>market review</b>"],
+    )
+    @mock.patch("src.notification_sender.telegram_sender.requests.post")
+    def test_market_review_send_does_not_cleanup_dashboard(
+        self, mock_post, _mock_render, mock_register
+    ):
+        mock_post.return_value = _response(
+            200, {"ok": True, "result": {"message_id": 301}}
+        )
+        cfg = _config(telegram_bot_token="tok", telegram_chat_id="CHAT")
+        viewmodel = SimpleNamespace(
+            report_date="2026-12-25",
+            generated_at="2026-12-25 07:15:00",
+            stocks=[],
+        )
+
+        self.assertTrue(
+            TelegramSender(cfg).send_to_telegram("fallback", viewmodel=viewmodel)
+        )
+        mock_register.assert_called_once_with(
+            bot_token="tok",
+            report_date="2026-12-25",
+            chat_id="CHAT",
+            message_ids=[301],
+            cleanup_previous=False,
+        )
+
     def test_cache_publisher_signs_payload_and_returns_stored_codes(self):
         session = mock.Mock()
         session.post.return_value = _response(200, {"stored": ["AMZN"]})
