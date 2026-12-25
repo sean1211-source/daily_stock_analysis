@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from src.config import Config
 from src.formatters import TRUNCATION_SUFFIX, utf16_len
+from src.notification_sender.telegram_cache import publish_telegram_stock_cache
 from src.notification_sender import (
     AstrbotSender,
     CustomWebhookSender,
@@ -2982,6 +2983,117 @@ class TestTelegramSender(unittest.TestCase):
         result = sender.send_to_telegram("hello")
         self.assertTrue(result)
         self.assertIn("sendMessage", mock_post.call_args[0][0])
+
+    @mock.patch(
+        "src.notification_sender.telegram_sender.publish_telegram_stock_cache",
+        return_value={"AMZN", "VOO", "TSLA", "ANT", "GOOGL", "SPCX", "GLDM"},
+    )
+    @mock.patch(
+        "src.notification_sender.telegram_sender.render_telegram_html_chunks",
+        return_value=["<b>part 1</b>", "<b>part 2</b>"],
+    )
+    @mock.patch("src.notification_sender.telegram_sender.requests.post")
+    def test_dashboard_last_chunk_has_stock_callback_buttons(
+        self, mock_post, _mock_render, mock_publish
+    ):
+        mock_post.return_value = _response(200, {"ok": True})
+        cfg = _config(telegram_bot_token="tok", telegram_chat_id="CHAT")
+        viewmodel = SimpleNamespace(
+            report_date="2026-12-25",
+            generated_at="2026-12-25 07:15:00",
+            stocks=[
+                SimpleNamespace(code=code)
+                for code in ("AMZN", "VOO", "TSLA", "ANT", "GOOGL", "SPCX", "GLDM", "AMZN")
+            ],
+        )
+
+        self.assertTrue(
+            TelegramSender(cfg).send_to_telegram("fallback", viewmodel=viewmodel)
+        )
+
+        publish_kwargs = mock_publish.call_args.kwargs
+        self.assertEqual(publish_kwargs["report_date"], "2026-12-25")
+        self.assertEqual(
+            [entry["code"] for entry in publish_kwargs["entries"]],
+            ["AMZN", "VOO", "TSLA", "ANT", "GOOGL", "SPCX", "GLDM"],
+        )
+        payloads = [call.kwargs["json"] for call in mock_post.call_args_list]
+        self.assertNotIn("reply_markup", payloads[0])
+        self.assertEqual(
+            payloads[1]["reply_markup"],
+            {
+                "inline_keyboard": [
+                    [
+                        {"text": "AMZN", "callback_data": "s:2026-12-25:AMZN"},
+                        {"text": "VOO", "callback_data": "s:2026-12-25:VOO"},
+                        {"text": "TSLA", "callback_data": "s:2026-12-25:TSLA"},
+                    ],
+                    [
+                        {"text": "ANT", "callback_data": "s:2026-12-25:ANT"},
+                        {"text": "GOOGL", "callback_data": "s:2026-12-25:GOOGL"},
+                        {"text": "SPCX", "callback_data": "s:2026-12-25:SPCX"},
+                    ],
+                    [
+                        {"text": "GLDM", "callback_data": "s:2026-12-25:GLDM"},
+                    ],
+                ]
+            },
+        )
+
+    @mock.patch(
+        "src.notification_sender.telegram_sender.publish_telegram_stock_cache",
+        return_value=set(),
+    )
+    @mock.patch(
+        "src.notification_sender.telegram_sender.render_telegram_html_chunks",
+        return_value=["<b>report</b>"],
+    )
+    @mock.patch("src.notification_sender.telegram_sender.requests.post")
+    def test_dashboard_sends_without_buttons_when_cache_publish_fails(
+        self, mock_post, _mock_render, _mock_publish
+    ):
+        mock_post.return_value = _response(200, {"ok": True})
+        cfg = _config(telegram_bot_token="tok", telegram_chat_id="CHAT")
+        viewmodel = SimpleNamespace(
+            report_date="2026-12-25",
+            generated_at="2026-12-25 07:15:00",
+            stocks=[SimpleNamespace(code="AMZN")],
+        )
+
+        self.assertTrue(
+            TelegramSender(cfg).send_to_telegram("fallback", viewmodel=viewmodel)
+        )
+        self.assertNotIn("reply_markup", mock_post.call_args.kwargs["json"])
+
+    def test_cache_publisher_signs_payload_and_returns_stored_codes(self):
+        session = mock.Mock()
+        session.post.return_value = _response(200, {"stored": ["AMZN"]})
+
+        stored = publish_telegram_stock_cache(
+            bot_token="tok",
+            report_date="2026-12-25",
+            generated_at="2026-12-25 07:15:00",
+            entries=[{"code": "AMZN", "parse_mode": "HTML", "chunks": ["<b>AMZN</b>"]}],
+            session=session,
+        )
+
+        self.assertEqual(stored, {"AMZN"})
+        _url, kwargs = session.post.call_args.args[0], session.post.call_args.kwargs
+        timestamp = kwargs["headers"]["x-dsa-timestamp"]
+        key = hashlib.sha256(
+            b"daily-stock-analysis:telegram-cache:v1\x00tok"
+        ).digest()
+        expected = hmac.new(
+            key,
+            timestamp.encode("ascii") + b"." + kwargs["data"],
+            hashlib.sha256,
+        ).hexdigest()
+        self.assertEqual(kwargs["headers"]["x-dsa-signature"], expected)
+        self.assertEqual(
+            kwargs["headers"]["user-agent"],
+            "daily-stock-analysis-telegram-cache/1.0",
+        )
+        self.assertEqual(json.loads(kwargs["data"])["entries"][0]["code"], "AMZN")
 
     @mock.patch("src.notification_sender.telegram_sender.requests.post")
     def test_send_retries_plain_text_when_markdown_http_400(self, mock_post):

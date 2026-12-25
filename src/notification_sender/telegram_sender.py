@@ -6,7 +6,10 @@ Telegram 发送提醒服务
 1. 通过 Telegram Bot API 发送 文本消息
 2. 通过 Telegram Bot API 发送 图片消息
 """
+import copy
+from dataclasses import replace
 import logging
+from types import SimpleNamespace
 from typing import Any, Optional
 import requests
 import time
@@ -14,6 +17,7 @@ import re
 
 from src.config import Config
 from src.notification_sender.custom_webhook_sender import sanitize_webhook_log_text
+from src.notification_sender.telegram_cache import publish_telegram_stock_cache
 from src.formatters import (
     _custom_unit_to_index,
     escape_telegram_non_link_markdown_chars,
@@ -107,6 +111,9 @@ class TelegramSender:
                     html_chunks = []
                 if html_chunks:
                     all_ok = True
+                    reply_markup = self._publish_stock_cache_and_buttons(
+                        viewmodel, bot_token
+                    )
                     for idx, chunk in enumerate(html_chunks):
                         ok = self._send_telegram_message(
                             api_url,
@@ -117,6 +124,7 @@ class TelegramSender:
                             markdown_converted=True,
                             parse_mode="HTML",
                             plain_fallback_text=strip_telegram_html_tags(chunk),
+                            reply_markup=reply_markup if idx == len(html_chunks) - 1 else None,
                         )
                         if not ok:
                             all_ok = False
@@ -157,6 +165,94 @@ class TelegramSender:
             logger.debug(traceback.format_exc())
             return False
 
+    def _publish_stock_cache_and_buttons(
+        self, viewmodel: Any, bot_token: str
+    ) -> Optional[dict]:
+        """Cache per-ticker chunks in Cloudflare KV and build callback buttons.
+
+        Publishing is fail-open: if the optional Worker/KV path is unavailable,
+        the scheduled Telegram report is still sent, just without buttons.
+        """
+        report_date = str(getattr(viewmodel, "report_date", "") or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", report_date):
+            return None
+
+        stocks_by_code = {}
+        for stock in getattr(viewmodel, "stocks", ()) or ():
+            code = str(getattr(stock, "code", "") or "").strip().upper()
+            if re.fullmatch(r"[A-Z][A-Z0-9.-]{0,14}", code):
+                stocks_by_code.setdefault(code, stock)
+        if not stocks_by_code:
+            return None
+
+        entries = []
+        for code, stock in stocks_by_code.items():
+            try:
+                single = self._single_stock_viewmodel(
+                    viewmodel, stock, code, report_date
+                )
+                chunks = render_telegram_html_chunks(single, max_utf16=4096)
+            except Exception as exc:
+                logger.warning(
+                    "Telegram cache render failed for %s (%s)",
+                    code,
+                    type(exc).__name__,
+                )
+                continue
+            if chunks:
+                entries.append(
+                    {"code": code, "parse_mode": "HTML", "chunks": chunks}
+                )
+        if not entries:
+            return None
+
+        stored = publish_telegram_stock_cache(
+            bot_token=bot_token,
+            report_date=report_date,
+            generated_at=str(getattr(viewmodel, "generated_at", "") or ""),
+            entries=entries,
+        )
+        codes = [code for code in stocks_by_code if code in stored]
+        return self._stock_callback_buttons(report_date, codes)
+
+    @staticmethod
+    def _single_stock_viewmodel(
+        viewmodel: Any, stock: Any, code: str, report_date: str
+    ) -> Any:
+        changes = {
+            "title": f"{report_date} {code}",
+            "single_stock": True,
+            "summary_only": False,
+            "total": 1,
+            "buy_count": 0,
+            "hold_count": 0,
+            "sell_count": 0,
+            "alert_count": 0,
+            "stocks": (stock,),
+            "market_review": None,
+        }
+        try:
+            return replace(viewmodel, **changes)
+        except (TypeError, ValueError):
+            single = SimpleNamespace(**copy.copy(vars(viewmodel)))
+            for key, value in changes.items():
+                setattr(single, key, value)
+            return single
+
+    @staticmethod
+    def _stock_callback_buttons(report_date: str, codes: list[str]) -> Optional[dict]:
+        if not codes:
+            return None
+        buttons = [
+            {"text": code, "callback_data": f"s:{report_date}:{code}"}
+            for code in codes
+        ]
+        return {
+            "inline_keyboard": [
+                buttons[idx:idx + 3] for idx in range(0, len(buttons), 3)
+            ]
+        }
+
     def _send_telegram_message(
         self,
         api_url: str,
@@ -168,6 +264,7 @@ class TelegramSender:
         markdown_converted: bool = False,
         parse_mode: str = "Markdown",
         plain_fallback_text: Optional[str] = None,
+        reply_markup: Optional[dict] = None,
     ) -> bool:
         """Send a single Telegram message with exponential backoff retry (Fixes #287)"""
         # Convert Markdown to Telegram-compatible format unless pre-formatted or HTML mode
@@ -187,6 +284,8 @@ class TelegramSender:
 
         if message_thread_id:
             payload['message_thread_id'] = message_thread_id
+        if reply_markup:
+            payload['reply_markup'] = reply_markup
 
         max_retries = 3
         for attempt in range(1, max_retries + 1):

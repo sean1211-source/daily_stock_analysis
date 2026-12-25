@@ -1,0 +1,8 @@
+name = "daily-stock-telegram-cache"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "REPORT_CACHE"
+id = "be498b9c207745ef8f9af7550cb4c170"

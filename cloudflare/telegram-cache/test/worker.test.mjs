@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import worker, {
+  deriveIngestSignature,
+  deriveWebhookSecret,
+  parseCallbackData,
+} from "../src/index.js";
+
+function makeEnv() {
+  const values = new Map();
+  return {
+    TELEGRAM_BOT_TOKEN: "test-token",
+    ALLOWED_TELEGRAM_CHAT_ID: "12345",
+    REPORT_CACHE: {
+      values,
+      async get(key) {
+        return values.get(key) || null;
+      },
+      async put(key, value) {
+        values.set(key, value);
+      },
+    },
+  };
+}
+
+test("parseCallbackData accepts dated ticker callbacks only", () => {
+  assert.deepEqual(parseCallbackData("s:2026-12-25:AMZN"), {
+    reportDate: "2026-12-25",
+    code: "AMZN",
+  });
+  assert.equal(parseCallbackData("s:2026-02-30:AMZN"), null);
+  assert.equal(parseCallbackData("https://example.com"), null);
+});
+
+test("derived secrets ignore surrounding token whitespace", async () => {
+  assert.equal(
+    await deriveWebhookSecret(" test-token\n"),
+    await deriveWebhookSecret("test-token"),
+  );
+});
+
+test("setup returns a sanitized error when Telegram rejects the token", async () => {
+  const env = makeEnv();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json(
+      { ok: false, description: "Unauthorized" },
+      { status: 401 },
+    );
+  try {
+    const response = await worker.fetch(
+      new Request("https://worker.example/setup", { method: "POST" }),
+      env,
+    );
+    assert.equal(response.status, 502);
+    const body = await response.json();
+    assert.equal(body.error, "telegram_setup_failed");
+    assert.match(body.detail, /Unauthorized/);
+    assert.doesNotMatch(JSON.stringify(body), /test-token/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("ingest requires a valid signature and stores dated entries", async () => {
+  const env = makeEnv();
+  const payload = {
+    report_date: "2026-12-25",
+    generated_at: "2026-12-25 07:15:00",
+    entries: [{ code: "AMZN", parse_mode: "HTML", chunks: ["<b>AMZN</b>"] }],
+  };
+  const body = JSON.stringify(payload);
+  const timestamp = String(Math.floor(Date.now() / 1000));
+
+  const rejected = await worker.fetch(
+    new Request("https://worker.example/ingest", {
+      method: "POST",
+      headers: { "x-dsa-timestamp": timestamp, "x-dsa-signature": "bad" },
+      body,
+    }),
+    env,
+  );
+  assert.equal(rejected.status, 401);
+
+  const signature = await deriveIngestSignature(env.TELEGRAM_BOT_TOKEN, timestamp, body);
+  const accepted = await worker.fetch(
+    new Request("https://worker.example/ingest", {
+      method: "POST",
+      headers: { "x-dsa-timestamp": timestamp, "x-dsa-signature": signature },
+      body,
+    }),
+    env,
+  );
+  assert.equal(accepted.status, 200);
+  assert.deepEqual((await accepted.json()).stored, ["AMZN"]);
+  assert.match(env.REPORT_CACHE.values.get("report:2026-12-25:AMZN"), /AMZN/);
+});
+
+test("webhook verifies secret and allowlist before sending cached chunks", async () => {
+  const env = makeEnv();
+  env.REPORT_CACHE.values.set(
+    "report:2026-12-25:AMZN",
+    JSON.stringify({ parse_mode: "HTML", chunks: ["<b>AMZN 分析</b>"] }),
+  );
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, payload: JSON.parse(options.body) });
+    return Response.json({ ok: true, result: {} });
+  };
+  try {
+    const secret = await deriveWebhookSecret(env.TELEGRAM_BOT_TOKEN);
+    const update = {
+      callback_query: {
+        id: "callback-1",
+        data: "s:2026-12-25:AMZN",
+        from: { id: 999 },
+        message: { chat: { id: 12345 } },
+      },
+    };
+    const response = await worker.fetch(
+      new Request("https://worker.example/telegram-webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": secret },
+        body: JSON.stringify(update),
+      }),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.equal(calls.length, 2);
+    assert.match(calls[0].url, /answerCallbackQuery$/);
+    assert.match(calls[1].url, /sendMessage$/);
+    assert.equal(calls[1].payload.text, "<b>AMZN 分析</b>");
+
+    const rejected = await worker.fetch(
+      new Request("https://worker.example/telegram-webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": "bad" },
+        body: JSON.stringify(update),
+      }),
+      env,
+    );
+    assert.equal(rejected.status, 401);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
