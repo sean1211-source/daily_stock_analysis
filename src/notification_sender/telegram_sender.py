@@ -17,7 +17,10 @@ import re
 
 from src.config import Config
 from src.notification_sender.custom_webhook_sender import sanitize_webhook_log_text
-from src.notification_sender.telegram_cache import publish_telegram_stock_cache
+from src.notification_sender.telegram_cache import (
+    publish_telegram_stock_cache,
+    register_telegram_messages,
+)
 from src.formatters import (
     _custom_unit_to_index,
     escape_telegram_non_link_markdown_chars,
@@ -111,6 +114,7 @@ class TelegramSender:
                     html_chunks = []
                 if html_chunks:
                     all_ok = True
+                    sent_message_ids: list[int] = []
                     reply_markup = self._publish_stock_cache_and_buttons(
                         viewmodel, bot_token
                     )
@@ -125,11 +129,23 @@ class TelegramSender:
                             parse_mode="HTML",
                             plain_fallback_text=strip_telegram_html_tags(chunk),
                             reply_markup=reply_markup if idx == len(html_chunks) - 1 else None,
+                            message_ids_out=sent_message_ids,
                         )
                         if not ok:
                             all_ok = False
                         if idx < len(html_chunks) - 1:
                             time.sleep(0.5)
+                    report_date = str(getattr(viewmodel, "report_date", "") or "")
+                    if sent_message_ids and report_date:
+                        # Only a fully sent new batch replaces the previous
+                        # one; a partial batch is tracked for later cleanup.
+                        register_telegram_messages(
+                            bot_token=bot_token,
+                            report_date=report_date,
+                            chat_id=str(chat_id),
+                            message_ids=sent_message_ids,
+                            cleanup_previous=all_ok,
+                        )
                     return all_ok
 
             sanitized_content = strip_hidden_markdown_metadata(content or "").strip()
@@ -265,6 +281,7 @@ class TelegramSender:
         parse_mode: str = "Markdown",
         plain_fallback_text: Optional[str] = None,
         reply_markup: Optional[dict] = None,
+        message_ids_out: Optional[list] = None,
     ) -> bool:
         """Send a single Telegram message with exponential backoff retry (Fixes #287)"""
         # Convert Markdown to Telegram-compatible format unless pre-formatted or HTML mode
@@ -315,6 +332,9 @@ class TelegramSender:
                 result = response.json()
                 if result.get('ok'):
                     logger.info("Telegram message sent successfully")
+                    message_id = (result.get('result') or {}).get('message_id')
+                    if message_ids_out is not None and message_id:
+                        message_ids_out.append(int(message_id))
                     return True
                 else:
                     error_desc = result.get('description', 'unknown error')
@@ -323,7 +343,9 @@ class TelegramSender:
                     # If entity parsing failed, fall back to plain text
                     if self._should_fallback_to_plain_text(error_desc=error_desc):
                         if self._send_plain_text_fallback(
-                            api_url, payload, fallback_text, timeout_seconds=timeout_seconds
+                            api_url, payload, fallback_text,
+                            timeout_seconds=timeout_seconds,
+                            message_ids_out=message_ids_out,
                         ):
                             return True
 
@@ -347,7 +369,9 @@ class TelegramSender:
                     continue
                 if self._should_fallback_to_plain_text(response_text=response.text):
                     if self._send_plain_text_fallback(
-                        api_url, payload, fallback_text, timeout_seconds=timeout_seconds
+                        api_url, payload, fallback_text,
+                        timeout_seconds=timeout_seconds,
+                        message_ids_out=message_ids_out,
                     ):
                         return True
                 logger.error(f"Telegram request failed: HTTP {response.status_code}")
@@ -399,6 +423,7 @@ class TelegramSender:
         text: str,
         *,
         timeout_seconds: Optional[float] = None,
+        message_ids_out: Optional[list] = None,
     ) -> bool:
         """Retry Telegram send without parse_mode when Markdown parsing fails."""
         logger.info("Telegram Markdown parsing failed, retrying in plain text...")
@@ -428,6 +453,9 @@ class TelegramSender:
 
             if result.get('ok'):
                 logger.info("Telegram message sent successfully (plain text)")
+                message_id = (result.get('result') or {}).get('message_id')
+                if message_ids_out is not None and message_id:
+                    message_ids_out.append(int(message_id))
                 return True
 
             logger.error("Telegram plain-text fallback failed: Telegram API returned ok=false")

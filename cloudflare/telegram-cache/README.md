@@ -3,6 +3,7 @@
 Optional Cloudflare Worker + KV companion for the scheduled Telegram report.
 
 - `POST /ingest` receives dated per-ticker Telegram HTML chunks from GitHub Actions.
+- `POST /messages` tracks sent report message IDs and, after a new batch is fully sent, deletes the previous tracked batch (report chunks plus opened ticker replies) within Telegram's 48-hour deletion window.
 - `POST /telegram-webhook` answers Inline Keyboard callback queries from KV and repeats the ticker buttons at the end of each cached reply.
 - `POST /setup` performs the one-time Telegram `setWebhook` call after secrets exist.
 - `GET /health` reports only whether required bindings and secrets are present.

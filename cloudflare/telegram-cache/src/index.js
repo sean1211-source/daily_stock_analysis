@@ -88,6 +88,132 @@ function indexKey(reportDate) {
   return `report:${reportDate}:index`;
 }
 
+const TRACKED_MESSAGES_TTL_SECONDS = 3 * 24 * 60 * 60;
+const DELETE_WINDOW_MS = 47 * 60 * 60 * 1000;
+const MAX_TRACKED_MESSAGES = 500;
+
+function messagesKey(chatId) {
+  return `messages:${chatId}`;
+}
+
+async function loadTrackedMessages(env, chatId) {
+  try {
+    const text = await env.REPORT_CACHE.get(messagesKey(chatId), { cacheTtl: 30 });
+    const entries = JSON.parse(text || "[]");
+    if (!Array.isArray(entries)) return [];
+    const cutoff = Date.now() - DELETE_WINDOW_MS;
+    return entries.filter(
+      (entry) =>
+        Number.isInteger(entry?.id) &&
+        entry.id > 0 &&
+        Number.isFinite(entry?.sent_at) &&
+        entry.sent_at >= cutoff,
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function saveTrackedMessages(env, chatId, entries) {
+  await env.REPORT_CACHE.put(
+    messagesKey(chatId),
+    JSON.stringify(entries.slice(-MAX_TRACKED_MESSAGES)),
+    { expirationTtl: TRACKED_MESSAGES_TTL_SECONDS },
+  );
+}
+
+async function deleteTrackedMessages(env, chatId, entries) {
+  const deleted = new Set();
+  for (let i = 0; i < entries.length; i += 100) {
+    const batch = entries.slice(i, i + 100);
+    try {
+      await telegramApi(env, "deleteMessages", {
+        chat_id: chatId,
+        message_ids: batch.map((entry) => entry.id),
+      });
+      batch.forEach((entry) => deleted.add(entry.id));
+    } catch {
+      for (const entry of batch) {
+        try {
+          await telegramApi(env, "deleteMessage", {
+            chat_id: chatId,
+            message_id: entry.id,
+          });
+          deleted.add(entry.id);
+        } catch (error) {
+          if (/not found/i.test(error.message)) deleted.add(entry.id);
+          else console.error(`Failed to delete Telegram message: ${error.message}`);
+        }
+      }
+    }
+  }
+  return deleted;
+}
+
+async function verifySignedRequest(request, env) {
+  const timestamp = request.headers.get("x-dsa-timestamp") || "";
+  const signature = request.headers.get("x-dsa-signature") || "";
+  const timestampNumber = Number(timestamp);
+  if (
+    !Number.isInteger(timestampNumber) ||
+    Math.abs(Math.floor(Date.now() / 1000) - timestampNumber) > 300
+  ) {
+    return { error: jsonResponse({ ok: false, error: "stale_timestamp" }, 401) };
+  }
+  const bodyText = await request.text();
+  if (encoder.encode(bodyText).length > MAX_INGEST_BYTES) {
+    return { error: jsonResponse({ ok: false, error: "payload_too_large" }, 413) };
+  }
+  const expected = await deriveIngestSignature(env.TELEGRAM_BOT_TOKEN, timestamp, bodyText);
+  if (!timingSafeEqual(signature, expected)) {
+    return { error: jsonResponse({ ok: false, error: "bad_signature" }, 401) };
+  }
+  try {
+    return { payload: JSON.parse(bodyText) };
+  } catch {
+    return { error: jsonResponse({ ok: false, error: "invalid_json" }, 400) };
+  }
+}
+
+async function handleMessages(request, env) {
+  if (!isConfigured(env)) {
+    return jsonResponse({ ok: false, error: "worker_not_configured" }, 503);
+  }
+  const verified = await verifySignedRequest(request, env);
+  if (verified.error) return verified.error;
+  const payload = verified.payload;
+  const reportDate = String(payload.report_date || "");
+  const chatId = String(payload.chat_id || "");
+  const messageIds = Array.isArray(payload.message_ids) ? payload.message_ids : [];
+  if (
+    !isValidDate(reportDate) ||
+    !timingSafeEqual(chatId, String(env.ALLOWED_TELEGRAM_CHAT_ID || "").trim()) ||
+    messageIds.length === 0 ||
+    messageIds.length > 100 ||
+    messageIds.some((id) => !Number.isInteger(id) || id <= 0)
+  ) {
+    return jsonResponse({ ok: false, error: "invalid_payload" }, 400);
+  }
+
+  const now = Date.now();
+  const previous = await loadTrackedMessages(env, chatId);
+  const newEntries = [...new Set(messageIds)].map((id) => ({
+    id,
+    report_date: reportDate,
+    sent_at: now,
+  }));
+  const newIds = new Set(newEntries.map((entry) => entry.id));
+  let kept = previous.filter((entry) => !newIds.has(entry.id));
+  let deletedCount = 0;
+  if (payload.cleanup_previous === true && kept.length > 0) {
+    const deleted = await deleteTrackedMessages(env, chatId, kept);
+    deletedCount = deleted.size;
+    kept = kept.filter((entry) => !deleted.has(entry.id));
+  }
+  await saveTrackedMessages(env, chatId, [...kept, ...newEntries]);
+  return jsonResponse({ ok: true, tracked: newEntries.length, deleted: deletedCount });
+}
+
 export function buildStockKeyboard(reportDate, codes) {
   const rows = [];
   for (let i = 0; i < codes.length; i += 3) {
@@ -385,6 +511,7 @@ async function handleWebhook(request, env) {
 
   const threadId = callback.message?.message_thread_id;
   const chunks = cached.chunks || [];
+  const sentMessageIds = [];
   for (const [index, chunk] of chunks.entries()) {
     const payload = {
       chat_id: chatId,
@@ -397,7 +524,8 @@ async function handleWebhook(request, env) {
       payload.reply_markup = keyboard;
     }
     try {
-      await telegramApi(env, "sendMessage", payload);
+      const sent = await telegramApi(env, "sendMessage", payload);
+      if (sent?.message_id) sentMessageIds.push(sent.message_id);
     } catch (error) {
       if (!cached.parse_mode) {
         console.error(error.message);
@@ -406,11 +534,28 @@ async function handleWebhook(request, env) {
       try {
         const plainPayload = { ...payload, text: stripHtml(chunk) };
         delete plainPayload.parse_mode;
-        await telegramApi(env, "sendMessage", plainPayload);
+        const sent = await telegramApi(env, "sendMessage", plainPayload);
+        if (sent?.message_id) sentMessageIds.push(sent.message_id);
       } catch (fallbackError) {
         console.error(fallbackError.message);
         break;
       }
+    }
+  }
+  if (sentMessageIds.length > 0) {
+    try {
+      const tracked = await loadTrackedMessages(env, chatId);
+      const now = Date.now();
+      await saveTrackedMessages(env, chatId, [
+        ...tracked,
+        ...sentMessageIds.map((id) => ({
+          id,
+          report_date: parsed.reportDate,
+          sent_at: now,
+        })),
+      ]);
+    } catch (error) {
+      console.error(`Failed to track Telegram reply: ${error.message}`);
     }
   }
   return jsonResponse({ ok: true });
@@ -427,6 +572,9 @@ export default {
     }
     if (request.method === "POST" && url.pathname === "/ingest") {
       return handleIngest(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/messages") {
+      return handleMessages(request, env);
     }
     if (request.method === "POST" && url.pathname === "/telegram-webhook") {
       return handleWebhook(request, env);

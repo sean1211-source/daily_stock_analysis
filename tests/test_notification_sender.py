@@ -2992,11 +2992,15 @@ class TestTelegramSender(unittest.TestCase):
         "src.notification_sender.telegram_sender.render_telegram_html_chunks",
         return_value=["<b>part 1</b>", "<b>part 2</b>"],
     )
+    @mock.patch("src.notification_sender.telegram_sender.register_telegram_messages")
     @mock.patch("src.notification_sender.telegram_sender.requests.post")
     def test_dashboard_last_chunk_has_stock_callback_buttons(
-        self, mock_post, _mock_render, mock_publish
+        self, mock_post, mock_register, _mock_render, mock_publish
     ):
-        mock_post.return_value = _response(200, {"ok": True})
+        mock_post.side_effect = [
+            _response(200, {"ok": True, "result": {"message_id": 201}}),
+            _response(200, {"ok": True, "result": {"message_id": 202}}),
+        ]
         cfg = _config(telegram_bot_token="tok", telegram_chat_id="CHAT")
         viewmodel = SimpleNamespace(
             report_date="2026-12-25",
@@ -3016,6 +3020,13 @@ class TestTelegramSender(unittest.TestCase):
         self.assertEqual(
             [entry["code"] for entry in publish_kwargs["entries"]],
             ["AMZN", "VOO", "TSLA", "ANT", "GOOGL", "SPCX", "GLDM"],
+        )
+        mock_register.assert_called_once_with(
+            bot_token="tok",
+            report_date="2026-12-25",
+            chat_id="CHAT",
+            message_ids=[201, 202],
+            cleanup_previous=True,
         )
         payloads = [call.kwargs["json"] for call in mock_post.call_args_list]
         self.assertNotIn("reply_markup", payloads[0])

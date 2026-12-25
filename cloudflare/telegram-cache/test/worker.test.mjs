@@ -115,7 +115,7 @@ test("webhook verifies secret and allowlist before sending cached chunks", async
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
     calls.push({ url, payload: JSON.parse(options.body) });
-    return Response.json({ ok: true, result: {} });
+    return Response.json({ ok: true, result: { message_id: 555 } });
   };
   try {
     const secret = await deriveWebhookSecret(env.TELEGRAM_BOT_TOKEN);
@@ -151,6 +151,11 @@ test("webhook verifies secret and allowlist before sending cached chunks", async
       ],
     });
 
+    assert.deepEqual(
+      JSON.parse(env.REPORT_CACHE.values.get("messages:12345")).map((e) => e.id),
+      [555],
+    );
+
     const rejected = await worker.fetch(
       new Request("https://worker.example/telegram-webhook", {
         method: "POST",
@@ -160,6 +165,53 @@ test("webhook verifies secret and allowlist before sending cached chunks", async
       env,
     );
     assert.equal(rejected.status, 401);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("messages endpoint deletes the previous tracked batch only on cleanup", async () => {
+  const env = makeEnv();
+  env.REPORT_CACHE.values.set(
+    "messages:12345",
+    JSON.stringify([
+      { id: 101, report_date: "2026-12-25", sent_at: Date.now() },
+      { id: 102, report_date: "2026-12-25", sent_at: Date.now() },
+    ]),
+  );
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, payload: JSON.parse(options.body) });
+    return Response.json({ ok: true, result: true });
+  };
+  try {
+    const payload = {
+      report_date: "2026-12-26",
+      chat_id: "12345",
+      message_ids: [201, 202],
+      cleanup_previous: true,
+    };
+    const body = JSON.stringify(payload);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = await deriveIngestSignature(env.TELEGRAM_BOT_TOKEN, timestamp, body);
+    const response = await worker.fetch(
+      new Request("https://worker.example/messages", {
+        method: "POST",
+        headers: { "x-dsa-timestamp": timestamp, "x-dsa-signature": signature },
+        body,
+      }),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, tracked: 2, deleted: 2 });
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /deleteMessages$/);
+    assert.deepEqual(calls[0].payload.message_ids, [101, 102]);
+    assert.deepEqual(
+      JSON.parse(env.REPORT_CACHE.values.get("messages:12345")).map((e) => e.id),
+      [201, 202],
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

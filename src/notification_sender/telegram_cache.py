@@ -94,3 +94,71 @@ def publish_telegram_stock_cache(
         logger.warning("Telegram cache publish returned an invalid response")
         return set()
     return {str(code).upper() for code in stored}
+
+
+TELEGRAM_CACHE_MESSAGES_URL = (
+    "https://daily-stock-telegram-cache.natural-streetcar.workers.dev/messages"
+)
+
+
+def register_telegram_messages(
+    *,
+    bot_token: str,
+    report_date: str,
+    chat_id: str,
+    message_ids: Iterable[int],
+    cleanup_previous: bool,
+    messages_url: str = TELEGRAM_CACHE_MESSAGES_URL,
+    timeout_seconds: float = 5.0,
+    session: Optional[Any] = None,
+) -> bool:
+    """Track sent report messages so the Worker can delete the previous batch.
+
+    Fail-open like cache publishing: cleanup problems must never fail or
+    resend the report itself.
+    """
+    ids = [int(message_id) for message_id in message_ids if int(message_id) > 0]
+    if not bot_token.strip() or not report_date or not chat_id or not ids:
+        return False
+
+    payload = {
+        "report_date": report_date,
+        "chat_id": str(chat_id),
+        "message_ids": ids,
+        "cleanup_previous": bool(cleanup_previous),
+    }
+    body = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    timestamp = str(int(time.time()))
+    headers = {
+        "content-type": "application/json",
+        "user-agent": "daily-stock-analysis-telegram-cache/1.0",
+        "x-dsa-timestamp": timestamp,
+        "x-dsa-signature": _ingest_signature(bot_token, timestamp, body),
+    }
+    try:
+        poster = session.post if session is not None else requests.post
+        response = poster(
+            messages_url,
+            data=body,
+            headers=headers,
+            timeout=timeout_seconds,
+        )
+        if response.status_code != 200:
+            logger.warning(
+                "Telegram message tracking failed with HTTP %s; previous batch kept",
+                response.status_code,
+            )
+            return False
+        result = response.json()
+    except Exception as exc:
+        logger.warning(
+            "Telegram message tracking failed (%s); previous batch kept",
+            type(exc).__name__,
+        )
+        return False
+    return bool(isinstance(result, dict) and result.get("ok"))
