@@ -31,7 +31,7 @@ Discord long reports reuse chunked delivery so each `content` payload stays with
 
 Telegram messages encountering HTTP 429 prefer [Bot API `parameters.retry_after`](https://core.telegram.org/bots/api#responseparameters), falling back to `Retry-After` and exponential backoff, up to 3 total attempts per message with no wait after the final attempt.
 
-The final message of a Telegram stock dashboard can include Inline Keyboard callback quick buttons (three per row, dynamically generated and de-duplicated from alphabetic ticker codes in the report). With the Worker + KV companion in `cloudflare/telegram-cache/` deployed, tapping a button returns that report date's per-ticker analysis inside the bot. If cache publishing fails, the original report is still sent without buttons; Email and the schedule are unaffected.
+The final message of a Telegram stock dashboard can include Inline Keyboard callback quick buttons (three per row, dynamically generated and de-duplicated from alphabetic ticker codes in the report). With the Worker + KV companion in `cloudflare/telegram-cache/` deployed, tapping a button returns that report date's per-ticker analysis inside the bot and repeats the same buttons at the end of the reply for switching tickers without scrolling back. If cache publishing fails, the original report is still sent without buttons; Email and the schedule are unaffected.
 
 ## Minimal vs. Advanced Key Tiering
 

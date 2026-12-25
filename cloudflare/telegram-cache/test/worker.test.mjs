@@ -95,6 +95,10 @@ test("ingest requires a valid signature and stores dated entries", async () => {
   assert.equal(accepted.status, 200);
   assert.deepEqual((await accepted.json()).stored, ["AMZN"]);
   assert.match(env.REPORT_CACHE.values.get("report:2026-12-25:AMZN"), /AMZN/);
+  assert.deepEqual(
+    JSON.parse(env.REPORT_CACHE.values.get("report:2026-12-25:index")),
+    ["AMZN"],
+  );
 });
 
 test("webhook verifies secret and allowlist before sending cached chunks", async () => {
@@ -102,6 +106,10 @@ test("webhook verifies secret and allowlist before sending cached chunks", async
   env.REPORT_CACHE.values.set(
     "report:2026-12-25:AMZN",
     JSON.stringify({ parse_mode: "HTML", chunks: ["<b>AMZN 分析</b>"] }),
+  );
+  env.REPORT_CACHE.values.set(
+    "report:2026-12-25:index",
+    JSON.stringify(["AMZN", "TSLA", "VOO", "GOOGL"]),
   );
   const calls = [];
   const originalFetch = globalThis.fetch;
@@ -132,6 +140,16 @@ test("webhook verifies secret and allowlist before sending cached chunks", async
     assert.match(calls[0].url, /answerCallbackQuery$/);
     assert.match(calls[1].url, /sendMessage$/);
     assert.equal(calls[1].payload.text, "<b>AMZN 分析</b>");
+    assert.deepEqual(calls[1].payload.reply_markup, {
+      inline_keyboard: [
+        [
+          { text: "AMZN", callback_data: "s:2026-12-25:AMZN" },
+          { text: "TSLA", callback_data: "s:2026-12-25:TSLA" },
+          { text: "VOO", callback_data: "s:2026-12-25:VOO" },
+        ],
+        [{ text: "GOOGL", callback_data: "s:2026-12-25:GOOGL" }],
+      ],
+    });
 
     const rejected = await worker.fetch(
       new Request("https://worker.example/telegram-webhook", {

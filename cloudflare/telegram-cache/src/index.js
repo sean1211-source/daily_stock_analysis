@@ -84,6 +84,23 @@ function cacheKey(reportDate, code) {
   return `report:${reportDate}:${code}`;
 }
 
+function indexKey(reportDate) {
+  return `report:${reportDate}:index`;
+}
+
+export function buildStockKeyboard(reportDate, codes) {
+  const rows = [];
+  for (let i = 0; i < codes.length; i += 3) {
+    rows.push(
+      codes.slice(i, i + 3).map((code) => ({
+        text: code,
+        callback_data: `s:${reportDate}:${code}`,
+      })),
+    );
+  }
+  return rows.length ? { inline_keyboard: rows } : null;
+}
+
 async function telegramApi(env, method, payload) {
   const response = await fetch(
     `https://api.telegram.org/bot${normalizeBotToken(env.TELEGRAM_BOT_TOKEN)}/${method}`,
@@ -260,6 +277,16 @@ async function handleIngest(request, env) {
     else failed.push(code);
   });
 
+  if (stored.length > 0) {
+    try {
+      await env.REPORT_CACHE.put(indexKey(reportDate), JSON.stringify(stored), {
+        expirationTtl: CACHE_TTL_SECONDS,
+      });
+    } catch (error) {
+      console.error(`Failed to store report index: ${error.message}`);
+    }
+  }
+
   return jsonResponse(
     { ok: stored.length > 0, report_date: reportDate, stored, failed },
     stored.length > 0 ? 200 : 502,
@@ -340,8 +367,25 @@ async function handleWebhook(request, env) {
   }
 
   await answerCallback(env, callback.id, `${parsed.code} · ${parsed.reportDate}`);
+  let keyboard = null;
+  try {
+    const indexText = await env.REPORT_CACHE.get(indexKey(parsed.reportDate), {
+      cacheTtl: 30,
+    });
+    const codes = JSON.parse(indexText || "[]");
+    if (Array.isArray(codes)) {
+      keyboard = buildStockKeyboard(
+        parsed.reportDate,
+        codes.filter((code) => CODE_RE.test(String(code || ""))),
+      );
+    }
+  } catch (error) {
+    console.error(`Failed to load report index: ${error.message}`);
+  }
+
   const threadId = callback.message?.message_thread_id;
-  for (const chunk of cached.chunks || []) {
+  const chunks = cached.chunks || [];
+  for (const [index, chunk] of chunks.entries()) {
     const payload = {
       chat_id: chatId,
       text: chunk,
@@ -349,6 +393,9 @@ async function handleWebhook(request, env) {
     };
     if (cached.parse_mode) payload.parse_mode = cached.parse_mode;
     if (threadId) payload.message_thread_id = threadId;
+    if (keyboard && index === chunks.length - 1) {
+      payload.reply_markup = keyboard;
+    }
     try {
       await telegramApi(env, "sendMessage", payload);
     } catch (error) {
